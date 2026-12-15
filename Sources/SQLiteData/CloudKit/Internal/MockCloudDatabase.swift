@@ -1,22 +1,41 @@
 #if canImport(CloudKit)
-  import CloudKit
+  package import ConcurrencyExtras
+  package import CloudKit
+  import Dependencies
   import IssueReporting
 
   @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
   package final class MockCloudDatabase: CloudDatabase {
-    package let state = LockIsolated(State())
+    package let state: LockIsolated<State>
     package let databaseScope: CKDatabase.Scope
     let _container = IsolatedWeakVar<MockCloudContainer>()
     let dataManager = Dependency(\.dataManager)
+    let now = Dependency(\.currentTime.now)
+    let uuid = Dependency(\.uuid)
+    let clock: AnyClock<Duration>
 
     package struct State {
       private var lastRecordChangeTag = 0
       package var storage: [CKRecordZone.ID: Zone] = [:]
       var assets: [AssetID: Data] = [:]
       var deletedRecords: [(CKRecord.ID, CKRecord.RecordType)] = []
+      package var quota: Int
+      package var rateLimit: Int
+      package var rateLimitDuration: Duration
+      fileprivate var requestTimestamps: [AnyClock<Duration>.Instant] = []
+      package var fetchedRecordIDs: [CKRecord.ID] = []
       mutating func nextRecordChangeTag() -> Int {
         lastRecordChangeTag += 1
         return lastRecordChangeTag
+      }
+      init(
+        quota: Int = .max,
+        rateLimit: Int,
+        rateLimitDuration: Duration
+      ) {
+        self.quota = quota
+        self.rateLimit = rateLimit
+        self.rateLimitDuration = rateLimitDuration
       }
     }
 
@@ -30,8 +49,22 @@
       package var records: [CKRecord.ID: CKRecord] = [:]
     }
 
-    package init(databaseScope: CKDatabase.Scope) {
+    package init(
+      databaseScope: CKDatabase.Scope,
+      quota: Int = .max,
+      rateLimit: Int = .max,
+      rateLimitDuration: Duration = .seconds(1)
+    ) {
       self.databaseScope = databaseScope
+      @Dependency(\.cloudKitClock) var clock
+      self.clock = AnyClock(clock)
+      self.state = LockIsolated(
+        State(
+          quota: quota,
+          rateLimit: rateLimit,
+          rateLimitDuration: rateLimitDuration
+        )
+      )
     }
 
     package func set(container: MockCloudContainer) {
@@ -43,29 +76,10 @@
     }
 
     package func record(for recordID: CKRecord.ID) throws -> CKRecord {
-      let accountStatus = container.accountStatus()
-      guard accountStatus == .available
-      else { throw ckError(forAccountStatus: accountStatus) }
-      let record = try state.withValue { state in
-        guard let zone = state.storage[recordID.zoneID]
-        else { throw CKError(.zoneNotFound) }
-        guard let record = zone.records[recordID]
-        else { throw CKError(.unknownItem) }
-        guard let record = record.copy() as? CKRecord
-        else { fatalError("Could not copy CKRecord.") }
-        return record
+      guard let record = try records(for: [recordID], desiredKeys: nil).values.first?.get()
+      else {
+        throw CKError(.unknownItem)
       }
-
-      try state.withValue { state in
-        for key in record.allKeys() {
-          guard let assetData = state.assets[AssetID(recordID: record.recordID, key: key)]
-          else { continue }
-          let url = dataManager.wrappedValue.temporaryDirectory.appending(path: UUID().uuidString)
-          try dataManager.wrappedValue.save(assetData, to: url)
-          record[key] = CKAsset(fileURL: url)
-        }
-      }
-
       return record
     }
 
@@ -76,15 +90,37 @@
       let accountStatus = container.accountStatus()
       guard accountStatus == .available
       else { throw ckError(forAccountStatus: accountStatus) }
-
+      try updateRateLimit()
       guard ids.count < 200
       else { throw CKError(.limitExceeded) }
 
-      var results: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
-      for id in ids {
-        results[id] = Result { try record(for: id) }
+      return state.withValue { state in
+        var result: [CKRecord.ID: Result<CKRecord, any Error>] = [:]
+        for recordID in ids {
+          result[recordID] = Result {
+            guard let zone = state.storage[recordID.zoneID]
+            else { throw CKError(.zoneNotFound) }
+            guard let record = zone.records[recordID]
+            else { throw CKError(.unknownItem) }
+            guard let record = record.copy() as? CKRecord
+            else { fatalError("Could not copy CKRecord.") }
+
+            for key in record.allKeys() {
+              guard let assetData = state.assets[AssetID(recordID: record.recordID, key: key)]
+              else { continue }
+              let url = dataManager.wrappedValue.temporaryDirectory.appending(
+                path: uuid.wrappedValue().uuidString
+              )
+              try dataManager.wrappedValue.save(assetData, to: url)
+              record[key] = CKAsset(fileURL: url)
+            }
+
+            state.fetchedRecordIDs.append(recordID)
+            return record
+          }
+        }
+        return result
       }
-      return results
     }
 
     package func modifyRecords(
@@ -99,6 +135,7 @@
       let accountStatus = container.accountStatus()
       guard accountStatus == .available
       else { throw ckError(forAccountStatus: accountStatus) }
+      try updateRateLimit()
 
       guard (recordsToSave.count + recordIDsToDelete.count) < 200
       else {
@@ -186,21 +223,25 @@
                 return
               }
 
-              guard let copy = recordToSave.copy() as? CKRecord
+              guard let databaseCopy = recordToSave.copy() as? CKRecord
               else { fatalError("Could not copy CKRecord.") }
-              copy._recordChangeTag = state.nextRecordChangeTag()
+              databaseCopy._modificationDate = Date(
+                timeIntervalSinceReferenceDate: Double(now.wrappedValue)
+              )
+              databaseCopy._recordChangeTag = state.nextRecordChangeTag()
 
-              for key in copy.allKeys() {
-                guard let assetURL = (copy[key] as? CKAsset)?.fileURL
+              for key in databaseCopy.allKeys() {
+                guard let assetURL = (databaseCopy[key] as? CKAsset)?.fileURL
                 else { continue }
-                state.assets[AssetID(recordID: copy.recordID, key: key)] =
+                state.assets[AssetID(recordID: databaseCopy.recordID, key: key)] =
                   try? dataManager.wrappedValue
                   .load(assetURL)
               }
 
               // TODO: This should merge copy's values to more accurately reflect reality
-              state.storage[recordToSave.recordID.zoneID]?.records[recordToSave.recordID] = copy
-              saveResults[recordToSave.recordID] = .success(copy)
+              state.storage[recordToSave.recordID.zoneID]?.records[recordToSave.recordID] =
+                databaseCopy
+              saveResults[recordToSave.recordID] = .success(databaseCopy.copy() as! CKRecord)
 
               // NB: "Touch" parent records when saving a child:
               if let parent = recordToSave.parent,
@@ -212,6 +253,9 @@
                   as? CKRecord
               {
                 parentRecord._recordChangeTag = state.nextRecordChangeTag()
+                parentRecord._modificationDate = Date(
+                  timeIntervalSinceReferenceDate: Double(now.wrappedValue)
+                )
                 state.storage[parent.recordID.zoneID]?.records[parent.recordID] = parentRecord
               }
             }
@@ -315,6 +359,20 @@
           }
         }
 
+        // Emulate quotas by reverting all saves if the total number of records stored exceeds
+        // the quota.
+        guard state.storage.totalRecords <= state.quota
+        else {
+          state.storage = previousStorage
+          for saveSuccessRecordID in saveResults.keys {
+            saveResults[saveSuccessRecordID] = .failure(CKError(.quotaExceeded))
+          }
+          for deleteSuccessRecordID in deleteResults.keys {
+            state.storage[deleteSuccessRecordID.zoneID]?.records[deleteSuccessRecordID] = nil
+          }
+          return (saveResults: saveResults, deleteResults: deleteResults)
+        }
+
         guard atomically
         else {
           return (saveResults: saveResults, deleteResults: deleteResults)
@@ -364,6 +422,7 @@
       let accountStatus = container.accountStatus()
       guard accountStatus == .available
       else { throw ckError(forAccountStatus: accountStatus) }
+      try updateRateLimit()
 
       return state.withValue { state in
         var saveResults: [CKRecordZone.ID: Result<CKRecordZone, any Error>] = [:]
@@ -389,6 +448,26 @@
       }
     }
 
+    private func updateRateLimit() throws {
+      guard !_isRateLimitingDisabled else { return }
+      try state.withValue { state in
+        guard state.rateLimit != .max
+        else { return }
+        let now = clock.now
+        state.requestTimestamps.removeAll { $0.duration(to: now) >= state.rateLimitDuration }
+        let isRateLimited = state.requestTimestamps.count >= state.rateLimit
+        state.requestTimestamps.append(now)
+        guard !isRateLimited
+        else {
+          let (seconds, _) = state.rateLimitDuration.components
+          throw CKError(
+            .requestRateLimited,
+            userInfo: [CKErrorRetryAfterKey: Double(seconds)]
+          )
+        }
+      }
+    }
+
     package nonisolated static func == (lhs: MockCloudDatabase, rhs: MockCloudDatabase) -> Bool {
       lhs === rhs
     }
@@ -397,6 +476,8 @@
       hasher.combine(ObjectIdentifier(self))
     }
   }
+
+  @TaskLocal package var _isRateLimitingDisabled = false
 
   @available(macOS 13, iOS 16, tvOS 16, watchOS 9, *)
   private func ckError(forAccountStatus accountStatus: CKAccountStatus) -> CKError {
@@ -409,6 +490,15 @@
       fatalError()
     @unknown default:
       fatalError()
+    }
+  }
+
+  @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
+  extension [CKRecordZone.ID: MockCloudDatabase.Zone] {
+    fileprivate var totalRecords: Int {
+      values.reduce(into: 0) { total, zone in
+        total += zone.records.count
+      }
     }
   }
 #endif

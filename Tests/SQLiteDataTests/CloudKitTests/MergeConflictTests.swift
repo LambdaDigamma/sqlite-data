@@ -1,5 +1,6 @@
 #if canImport(CloudKit)
   import CloudKit
+  import ConcurrencyExtrasTestSupport
   import CustomDump
   import Foundation
   import InlineSnapshotTesting
@@ -11,8 +12,8 @@
 
   extension BaseCloudKitTests {
     @MainActor
-    @Suite(.printTimestamps) final class MergeConflictTests: BaseCloudKitTests, @unchecked Sendable
-    {
+    @Suite(.taskLocal(CKRecord._$printTimestamps, true))
+    final class MergeConflictTests: BaseCloudKitTests, @unchecked Sendable {
       @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
       @Test func merge_clientRecordUpdatedBeforeServerRecord() async throws {
         try await userDatabase.userWrite { db in
@@ -66,11 +67,13 @@
           """
         }
 
-        let record = try syncEngine.private.database.record(for: Reminder.recordID(for: 1))
-        record.setValue("Buy milk", forKey: "title", at: 60)
-        let modificationCallback = try {
-          try syncEngine.modifyRecords(scope: .private, saving: [record])
-        }()
+        let modificationCallback = try withDependencies {
+          $0.currentTime.now += 60
+        } operation: {
+          let record = try syncEngine.private.database.record(for: Reminder.recordID(for: 1))
+          record.setValue("Buy milk", forKey: "title", at: now)
+          return try syncEngine.modifyRecords(scope: .private, saving: [record])
+        }
 
         try await withDependencies {
           $0.currentTime.now += 30
@@ -78,8 +81,8 @@
           try await userDatabase.userWrite { db in
             try Reminder.find(1).update { $0.isCompleted = true }.execute(db)
           }
+          try await syncEngine.processPendingRecordZoneChanges(scope: .private)
         }
-        try await syncEngine.processPendingRecordZoneChanges(scope: .private)
 
         assertInlineSnapshot(of: container, as: .customDump) {
           """
@@ -125,8 +128,16 @@
           """
         }
 
-        try await syncEngine.processPendingRecordZoneChanges(scope: .private)
-        await modificationCallback.notify()
+        try await withDependencies {
+          $0.currentTime.now += 30
+        } operation: {
+          try await syncEngine.processPendingRecordZoneChanges(scope: .private)
+        }
+        await withDependencies {
+          $0.currentTime.now += 60
+        } operation: {
+          await modificationCallback.notify()
+        }
 
         assertInlineSnapshot(of: container, as: .customDump) {
           """

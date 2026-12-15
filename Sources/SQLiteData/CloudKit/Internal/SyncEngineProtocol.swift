@@ -1,5 +1,5 @@
 #if canImport(CloudKit)
-  import CloudKit
+  package import CloudKit
 
   @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
   package protocol SyncEngineProtocol<Database, State>: AnyObject, Sendable {
@@ -22,6 +22,7 @@
   package protocol CKSyncEngineStateProtocol: Sendable {
     var pendingRecordZoneChanges: [CKSyncEngine.PendingRecordZoneChange] { get }
     var pendingDatabaseChanges: [CKSyncEngine.PendingDatabaseChange] { get }
+    var hasPendingUntrackedChanges: Bool { get nonmutating set }
     func add(pendingRecordZoneChanges: [CKSyncEngine.PendingRecordZoneChange])
     func remove(pendingRecordZoneChanges: [CKSyncEngine.PendingRecordZoneChange])
     func add(pendingDatabaseChanges: [CKSyncEngine.PendingDatabaseChange])

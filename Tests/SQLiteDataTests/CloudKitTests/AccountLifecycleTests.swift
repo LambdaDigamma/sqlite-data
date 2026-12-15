@@ -1,4 +1,5 @@
 #if canImport(CloudKit)
+  import ConcurrencyExtrasTestSupport
   import CloudKit
   import CustomDump
   import Foundation
@@ -6,6 +7,7 @@
   import SQLiteData
   import SnapshotTestingCustomDump
   import Testing
+  import TestLocals
   import SQLiteDataTestSupport
 
   extension BaseCloudKitTests {
@@ -38,7 +40,8 @@
       }
 
       @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
-      @Test(.accountStatus(.noAccount)) func signInUploadsLocalRecordsToCloudKit() async throws {
+      @Test(.taskLocal($accountStatus, .noAccount))
+      func signInUploadsLocalRecordsToCloudKit() async throws {
         try await userDatabase.userWrite { db in
           try db.seed {
             RemindersList(id: 1, title: "Personal")
@@ -367,7 +370,8 @@
       _ = try syncEngine.modifyRecords(scope: .shared, saving: [share, remindersListRecord])
       let freshShare = try syncEngine.shared.database.record(for: share.recordID) as! CKShare
       let freshRemindersListRecord = try syncEngine.shared.database.record(
-        for: remindersListRecord.recordID)
+        for: remindersListRecord.recordID
+      )
 
       try await syncEngine
         .acceptShare(
@@ -418,7 +422,8 @@
         │     recordID: CKRecord.ID(share-1:remindersLists/external.zone/external.owner),                     │
         │     recordType: "cloudkit.share",                                                                   │
         │     parent: nil,                                                                                    │
-        │     share: nil                                                                                      │
+        │     share: nil,                                                                                     │
+        │     cloudkit.title: nil                                                                             │
         │   ),                                                                                                │
         │   _isDeleted: false,                                                                                │
         │   _hasLastKnownServerRecord: true,                                                                  │
@@ -464,7 +469,8 @@
                 recordID: CKRecord.ID(share-1:remindersLists/external.zone/external.owner),
                 recordType: "cloudkit.share",
                 parent: nil,
-                share: nil
+                share: nil,
+                cloudkit.title: nil
               ),
               [1]: CKRecord(
                 recordID: CKRecord.ID(1:remindersLists/external.zone/external.owner),
@@ -515,7 +521,8 @@
         │     recordID: CKRecord.ID(share-1:remindersLists/external.zone/external.owner),                     │
         │     recordType: "cloudkit.share",                                                                   │
         │     parent: nil,                                                                                    │
-        │     share: nil                                                                                      │
+        │     share: nil,                                                                                     │
+        │     cloudkit.title: nil                                                                             │
         │   ),                                                                                                │
         │   _isDeleted: false,                                                                                │
         │   _hasLastKnownServerRecord: true,                                                                  │
@@ -575,7 +582,8 @@
                 recordID: CKRecord.ID(share-1:remindersLists/external.zone/external.owner),
                 recordType: "cloudkit.share",
                 parent: nil,
-                share: nil
+                share: nil,
+                cloudkit.title: nil
               ),
               [1]: CKRecord(
                 recordID: CKRecord.ID(1:reminders/external.zone/external.owner),
@@ -604,8 +612,8 @@
 
     @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
     @Test(
-      .accountStatus(.noAccount),
-      .prepareDatabase { userDatabase in
+      .taskLocal($accountStatus, .noAccount),
+      .taskLocal($prepareDatabase) { userDatabase in
         try await userDatabase.write { db in
           try db.seed {
             RemindersList(id: 1, title: "Personal")

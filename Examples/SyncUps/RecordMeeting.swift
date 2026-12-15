@@ -4,7 +4,6 @@ import Speech
 import SwiftUI
 import SwiftUINavigation
 
-@MainActor
 @Observable
 final class RecordMeetingModel: HashableObject {
   var alert: AlertState<AlertAction>?
@@ -316,7 +315,7 @@ struct MeetingTimerView: View {
   }
 }
 
-struct SpeakerArc: Shape {
+nonisolated struct SpeakerArc: Shape {
   let totalSpeakers: Int
   let speakerIndex: Int
 
