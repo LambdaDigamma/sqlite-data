@@ -1353,6 +1353,25 @@
       return batch
     }
 
+    package static func filterPendingRecordZoneChanges(
+      _ changes: [CKSyncEngine.PendingRecordZoneChange],
+      scope: CKSyncEngine.SendChangesOptions.Scope
+    ) -> [CKSyncEngine.PendingRecordZoneChange] {
+      guard case .recordIDs(let recordIDs) = scope
+      else { return changes.filter(scope.contains) }
+      // CloudKit checks the array of scoped IDs for each pending change. Build
+      // membership once so large queues do not repeat that linear search.
+      let recordIDsToSend = Set(recordIDs)
+      return changes.filter { change in
+        switch change {
+        case .saveRecord(let recordID), .deleteRecord(let recordID):
+          return recordIDsToSend.contains(recordID)
+        @unknown default:
+          return scope.contains(change)
+        }
+      }
+    }
+
     private func pendingRecordZoneChanges(
       options: CKSyncEngine.SendChangesOptions,
       syncEngine: any SyncEngineProtocol
@@ -1360,7 +1379,9 @@
       await withErrorReporting(.sqliteDataCloudKitFailure) {
         try await enqueueLocallyPendingChanges(scope: syncEngine.database.databaseScope)
       }
-      var changes = syncEngine.state.pendingRecordZoneChanges.filter(options.scope.contains)
+      var changes = Self.filterPendingRecordZoneChanges(
+        syncEngine.state.pendingRecordZoneChanges, scope: options.scope
+      )
       guard !changes.isEmpty
       else { return [] }
 
