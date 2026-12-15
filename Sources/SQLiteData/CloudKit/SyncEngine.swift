@@ -302,13 +302,22 @@
             queue: nil
           ) { [syncEngines] _ in
             Task { @MainActor in
-              let taskIdentifier = UIApplication.shared.beginBackgroundTask()
-              defer { UIApplication.shared.endBackgroundTask(taskIdentifier) }
-              let (privateSyncEngine, sharedSyncEngine) = syncEngines.withValue {
-                ($0.private, $0.shared)
+              let backgroundTask = LockIsolated(UIBackgroundTaskIdentifier.invalid)
+              let endBackgroundTask: @MainActor @Sendable () -> Void = {
+                let identifier = backgroundTask.withValue {
+                  let identifier = $0
+                  $0 = .invalid
+                  return identifier
+                }
+                guard identifier != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(identifier)
               }
-              try await privateSyncEngine?.sendChanges(CKSyncEngine.SendChangesOptions())
-              try await sharedSyncEngine?.sendChanges(CKSyncEngine.SendChangesOptions())
+              let identifier = UIApplication.shared.beginBackgroundTask {
+                Task { @MainActor in endBackgroundTask() }
+              }
+              backgroundTask.withValue { $0 = identifier }
+              defer { endBackgroundTask() }
+              try await SyncEngine.sendChangesWhileInactive(syncEngines)
             }
           }
         }
@@ -391,6 +400,19 @@
           db: db
         )
       }
+    }
+
+    // Restoring a large CloudKit checkpoint can hold this lock during startup.
+    // The UIKit background assertion stays on MainActor, but waiting for the
+    // engine snapshot and sending changes must not block scene transitions.
+    nonisolated package static func sendChangesWhileInactive(
+      _ syncEngines: LockIsolated<SyncEngines>
+    ) async throws {
+      let (privateSyncEngine, sharedSyncEngine) = await Task.detached {
+        syncEngines.withValue { ($0.private, $0.shared) }
+      }.value
+      try await privateSyncEngine?.sendChanges(CKSyncEngine.SendChangesOptions())
+      try await sharedSyncEngine?.sendChanges(CKSyncEngine.SendChangesOptions())
     }
 
     /// Starts the sync engine if it is stopped.
