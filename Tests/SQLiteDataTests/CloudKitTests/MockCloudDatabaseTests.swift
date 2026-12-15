@@ -12,8 +12,18 @@
     @MainActor
     final class MockCloudDatabaseTests: BaseCloudKitTests, @unchecked Sendable {
       @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
-      override init() async throws {
-        try await super.init()
+      override init(
+        fileID: StaticString = #fileID,
+        filePath: StaticString = #filePath,
+        line: UInt = #line,
+        column: UInt = #column
+      ) async throws {
+        try await super.init(
+          fileID: fileID,
+          filePath: filePath,
+          line: line,
+          column: column
+        )
         let (saveZoneResults, _) = try syncEngine.private.database.modifyRecordZones(
           saving: [
             CKRecordZone(
@@ -502,7 +512,8 @@
                   recordID: CKRecord.ID(share/zone/__defaultOwner__),
                   recordType: "cloudkit.share",
                   parent: nil,
-                  share: nil
+                  share: nil,
+                  cloudkit.title: nil
                 )
               ]
             ),
@@ -595,7 +606,8 @@
                   recordID: CKRecord.ID(share/external.zone/external.owner),
                   recordType: "cloudkit.share",
                   parent: nil,
-                  share: nil
+                  share: nil,
+                  cloudkit.title: nil
                 )
               ]
             )
@@ -741,6 +753,49 @@
         }
         #expect(error?.code == .limitExceeded)
       }
+
+      @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
+      @Test func `mutating record returned from modifyRecords does not mutate database`() async throws {
+        let record = CKRecord(recordType: "A", recordID: CKRecord.ID(recordName: "1"))
+        record["title"] = "original"
+        let (saveResults, _) = try syncEngine.private.database.modifyRecords(saving: [record])
+        let savedRecord = try #require(try saveResults[record.recordID]?.get())
+        savedRecord["title"] = "mutated"
+
+        let storedRecord = try syncEngine.private.database.record(for: record.recordID)
+        #expect(storedRecord["title"] as? String == "original")
+      }
+
+      @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
+      @Test func `mutating record returned from non-atomic modifyRecords does not mutate database`() async throws {
+        let record = CKRecord(recordType: "A", recordID: CKRecord.ID(recordName: "1"))
+        record["title"] = "original"
+        let (saveResults, _) = try syncEngine.private.database.modifyRecords(
+          saving: [record],
+          atomically: false
+        )
+        let savedRecord = try #require(try saveResults[record.recordID]?.get())
+        savedRecord["title"] = "mutated"
+
+        let storedRecord = try syncEngine.private.database.record(for: record.recordID)
+        #expect(storedRecord["title"] as? String == "original")
+      }
+
+      @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
+      @Test func `mutating record returned from shareMetadata does not mutate database`() async throws {
+        let record = CKRecord(recordType: "A", recordID: CKRecord.ID(recordName: "1"))
+        record["title"] = "original"
+        let share = CKShare(rootRecord: record, shareID: CKRecord.ID(recordName: "share"))
+        _ = try syncEngine.private.database.modifyRecords(saving: [share, record])
+
+        let metadata = try await container.shareMetadata(for: share, shouldFetchRootRecord: true)
+        let rootRecord = try #require(metadata.rootRecord)
+        rootRecord["title"] = "mutated"
+
+        let storedRecord = try syncEngine.private.database.record(for: record.recordID)
+        #expect(storedRecord["title"] as? String == "original")
+      }
+
     }
   }
 #endif

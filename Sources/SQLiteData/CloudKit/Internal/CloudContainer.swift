@@ -1,5 +1,5 @@
 #if canImport(CloudKit)
-  import CloudKit
+  public import CloudKit
 
   @available(iOS 15, tvOS 15, macOS 12, watchOS 8, *)
   package protocol CloudContainer<Database>: AnyObject, Equatable, Hashable, Sendable {
@@ -51,6 +51,14 @@
       recordID.zoneID.ownerName == CKCurrentUserDefaultName
         ? privateCloudDatabase
         : sharedCloudDatabase
+    }
+    package func database(for scope: CKDatabase.Scope) -> any CloudDatabase {
+      switch scope {
+      case .private: privateCloudDatabase
+      case .shared: sharedCloudDatabase
+      case .public: fatalError("Public database not supported in sync engines.")
+      @unknown default: fatalError("Unknown database scope not supported in sync engines.")
+      }
     }
   }
 

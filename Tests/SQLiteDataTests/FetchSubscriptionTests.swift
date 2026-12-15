@@ -53,6 +53,24 @@ import Testing
     #expect(didComplete.value)
   }
 
+  @Test func staleCancellationDoesNotStopNewerLoad() async throws {
+    @FetchAll var records: [Record]
+
+    let firstSubscription = try await $records.load(Record.all)
+    let task = Task {
+      try? await firstSubscription.task
+    }
+    try await $records.load(Record.where { $0.id > 0 })
+    task.cancel()
+    await task.value
+
+    try await database.write { db in
+      try Record.insert { Record.Draft() }.execute(db)
+    }
+    try await $records.load()
+    #expect(records.count == 1)
+  }
+
   @Test func cancellingOneFetchDoesNotCancelAnother() async throws {
     @FetchAll var records1: [Record]
     #expect(records1.count == 0)
@@ -63,7 +81,7 @@ import Testing
     @FetchAll var records2: [Record]
     #expect(records2.count == 0)
     await withUnsafeContinuation { continuation in
-      Task { [$records2] in
+      _ = Task { [$records2] in
         let subscription = try await $records2.load(Record.all)
         continuation.resume()
         try await subscription.task

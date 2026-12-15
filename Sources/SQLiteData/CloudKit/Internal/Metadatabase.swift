@@ -1,21 +1,21 @@
 #if canImport(CloudKit)
+  import Dependencies
+  import GRDB
   import Foundation
   import os
+  import StructuredQueries
 
   @available(iOS 17, macOS 14, tvOS 17, watchOS 10, *)
   func defaultMetadatabase(
     logger: Logger,
-    url: URL
+    url: URL,
+    configuration: Configuration
   ) throws -> any DatabaseWriter {
     logger.debug(
       """
       Metadatabase connection:
       open "\(url.path(percentEncoded: false))"
       """
-    )
-    try FileManager.default.createDirectory(
-      at: .applicationSupportDirectory,
-      withIntermediateDirectories: true
     )
 
     @Dependency(\.context) var context
@@ -25,7 +25,20 @@
       throw InMemoryDatabase()
     }
 
-    let metadatabase = try DatabasePool(path: url.path(percentEncoded: false))
+    var metadatabaseConfiguration = Configuration()
+    metadatabaseConfiguration.observesSuspensionNotifications = configuration.observesSuspensionNotifications
+    let metadatabase: any DatabaseWriter =
+      if url.isInMemory {
+        try DatabaseQueue(
+          path: url.absoluteString,
+          configuration: metadatabaseConfiguration
+        )
+      } else {
+        try DatabasePool(
+          path: url.path(percentEncoded: false),
+          configuration: metadatabaseConfiguration
+        )
+      }
     try migrate(metadatabase: metadatabase)
     return metadatabase
   }
@@ -121,6 +134,31 @@
         CREATE TABLE "\(raw: .sqliteDataCloudKitSchemaName)_pendingRecordZoneChanges" (
           "pendingRecordZoneChange" BLOB NOT NULL
         ) STRICT
+        """
+      )
+      .execute(db)
+    }
+    migrator.registerMigration("Add 'record' and 'assets' to 'unsyncedRecordIDs'") { db in
+      try #sql(
+        """
+        ALTER TABLE "\(raw: .sqliteDataCloudKitSchemaName)_unsyncedRecordIDs"
+        ADD COLUMN "record" BLOB
+        """
+      )
+      .execute(db)
+      try #sql(
+        """
+        ALTER TABLE "\(raw: .sqliteDataCloudKitSchemaName)_unsyncedRecordIDs"
+        ADD COLUMN "assets" TEXT NOT NULL DEFAULT '{}'
+        """
+      )
+      .execute(db)
+    }
+    migrator.registerMigration("Add 'databaseScope' to 'pendingRecordZoneChanges'") { db in
+      try #sql(
+        """
+        ALTER TABLE "\(raw: .sqliteDataCloudKitSchemaName)_pendingRecordZoneChanges"
+        ADD COLUMN "databaseScope" INTEGER
         """
       )
       .execute(db)

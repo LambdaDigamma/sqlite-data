@@ -1,3 +1,4 @@
+import GRDB
 import SQLiteData
 import SwiftUI
 
@@ -64,7 +65,7 @@ struct DynamicQueryDemo: SwiftUICaseStudy {
           number += 1
           let fact = try await String(
             decoding: URLSession.shared
-              .data(from: URL(string: "http://numberapi.com/\(number)")!).0,
+              .data(from: URL(string: "http://number-trivia.com/\(number)")!).0,
             as: UTF8.self
           )
           try await database.write { db in
@@ -88,7 +89,7 @@ struct DynamicQueryDemo: SwiftUICaseStudy {
     func fetch(_ db: Database) throws -> Value {
       let search =
         Fact
-        .where { $0.body.contains(query) }
+        .where { $0.body.like("%\(query)%") }
         .order { $0.id.desc() }
       return try Value(
         facts: search.fetchAll(db),
@@ -125,10 +126,7 @@ extension DatabaseWriter where Self == DatabaseQueue {
   }
 }
 
-#Preview {
-  let _ = prepareDependencies {
-    $0.defaultDatabase = .dynamicQueryDatabase
-  }
+#Preview(traits: .dependencies { $0.defaultDatabase = .dynamicQueryDatabase }) {
   NavigationStack {
     CaseStudyView {
       DynamicQueryDemo()

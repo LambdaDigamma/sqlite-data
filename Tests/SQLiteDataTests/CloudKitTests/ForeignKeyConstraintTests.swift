@@ -156,13 +156,22 @@
         }
         assertQuery(UnsyncedRecordID.all, database: syncEngine.metadatabase) {
           """
-          ┌─────────────────────────────────┐
-          │ UnsyncedRecordID(               │
-          │   recordName: "1:modelCs",      │
-          │   zoneName: "zone",             │
-          │   ownerName: "__defaultOwner__" │
-          │ )                               │
-          └─────────────────────────────────┘
+          ┌──────────────────────────────────────────────────────────────────────────────────┐
+          │ UnsyncedRecordID(                                                                │
+          │   recordName: "1:modelCs",                                                       │
+          │   zoneName: "zone",                                                              │
+          │   ownerName: "__defaultOwner__",                                                 │
+          │   assets: [:],                                                                   │
+          │   record: CKRecord(                                                              │
+          │     recordID: CKRecord.ID(1:modelCs/zone/__defaultOwner__),                      │
+          │     recordType: "modelCs",                                                       │
+          │     parent: CKReference(recordID: CKRecord.ID(1:modelBs/zone/__defaultOwner__)), │
+          │     share: nil,                                                                  │
+          │     id: 1,                                                                       │
+          │     modelBID: 1                                                                  │
+          │   )                                                                              │
+          │ )                                                                                │
+          └──────────────────────────────────────────────────────────────────────────────────┘
           """
         }
 
@@ -599,7 +608,7 @@
       // * Create 3 reminders lists and a reminder
       // * Sync to CloudKit
       // * Move reminder to different list on CloudKit, do not synchronize it right away.
-      // * A moment ater, move local reminder to different list
+      // * A moment after, move local reminder to different list
       // * Sync CloudKit to local
       // * Then send local to CloudKit
       // => Local edit wins
@@ -695,7 +704,7 @@
       // * Create 3 reminders lists and a reminder
       // * Sync to CloudKit
       // * Move reminder to different list on CloudKit, do not synchronize it right away.
-      // * A moment ater, move local reminder to different list
+      // * A moment after, move local reminder to different list
       // * Send local data to CloudKit
       // * The synchronize CloudKit to local
       // => Local edit wins
@@ -852,7 +861,6 @@
             }
           }
         }
-        try await syncEngine.processPendingRecordZoneChanges(scope: .private)
         assertQuery(SyncMetadata.all, database: syncEngine.metadatabase) {
           """
           (No results)

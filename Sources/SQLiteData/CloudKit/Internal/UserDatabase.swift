@@ -1,5 +1,6 @@
 #if canImport(CloudKit)
   import Dependencies
+  package import GRDB
 
   package struct UserDatabase {
     package let database: any DatabaseWriter
@@ -13,6 +14,14 @@
 
     var configuration: Configuration {
       database.configuration
+    }
+
+    package func unsafeReentrantWrite<T>(_ updates: (Database) throws -> T) rethrows -> T {
+      try database.unsafeReentrantWrite { db in
+        try $_isSynchronizingChanges.withValue(true) {
+          try updates(db)
+        }
+      }
     }
 
     package func write<T: Sendable>(
